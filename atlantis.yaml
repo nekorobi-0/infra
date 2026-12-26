@@ -1,0 +1,13 @@
+version: 3
+projects:
+  - name: proxmox-k8s
+    dir: kubernetes
+    workspace: default
+    terraform_version: v1.16.5
+    autoplan:
+      enabled: true
+      when_modified:
+        - "*.tf"
+        - ".terraform.lock.hcl"
+        - "scripts/*.sh"
+        - "../atlantis.yaml"
