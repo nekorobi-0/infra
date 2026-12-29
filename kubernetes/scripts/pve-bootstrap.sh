@@ -18,6 +18,9 @@ case "$action" in
     modprobe br_netfilter
     modprobe vxlan
     modprobe nf_conntrack
+    if [[ $id == 20[456] ]]; then
+      modprobe nfs
+    fi
     if ! grep -qx '# k8s-atlantis LXC profile' "$config"; then
       if pct status "$id" | grep -qx 'status: running'; then
         pct shutdown "$id" --timeout 60

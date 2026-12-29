@@ -6,6 +6,10 @@ export KUBECONFIG=/etc/kubernetes/admin.conf
 package_version=1.35.9-1.1
 k8s_version=v1.35.9
 cri_socket=unix:///run/containerd/containerd.sock
+init_pending=/etc/kubernetes/.atlantis-init-pending
+init_complete=/etc/kubernetes/.atlantis-init-complete
+join_pending=/etc/kubernetes/.atlantis-join-pending
+join_complete=/etc/kubernetes/.atlantis-join-complete
 
 apt_install() {
   apt-get -o DPkg::Lock::Timeout=120 -o Acquire::Retries=3 "$@"
@@ -15,8 +19,39 @@ set_node_ip() {
   printf 'KUBELET_EXTRA_ARGS=--node-ip=%s\n' "$1" > /etc/default/kubelet
 }
 
+has_kubeadm_state() {
+  [[ -e $init_pending || -e $init_complete || -e $join_pending || -e $join_complete ||
+    -e /etc/kubernetes/admin.conf || -e /etc/kubernetes/kubelet.conf ||
+    -e /etc/kubernetes/bootstrap-kubelet.conf || -e /etc/kubernetes/pki/ca.crt ||
+    -e /var/lib/etcd/member || -e /var/lib/kubelet/config.yaml ]] ||
+    compgen -G '/etc/kubernetes/manifests/*.yaml' >/dev/null
+}
+
+control_plane_health() {
+  local node_ip=$1 node_name=$2 role
+  local -a local_api=(kubectl --server="https://$node_ip:6443" --request-timeout=20s)
+  "${local_api[@]}" get --raw=/readyz >/dev/null || return 1
+  role=$("${local_api[@]}" get node "$node_name" \
+    -o 'go-template={{range $key, $value := .metadata.labels}}{{if eq $key "node-role.kubernetes.io/control-plane"}}yes{{end}}{{end}}') || return 1
+  [[ $role == yes ]] || return 1
+  "${local_api[@]}" -n kube-system exec "etcd-$node_name" -- etcdctl \
+    --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt \
+    --cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt \
+    --key=/etc/kubernetes/pki/etcd/healthcheck-client.key endpoint health
+}
+
+finish_join() {
+  if [[ $1 == control-plane ]]; then
+    mv "$join_pending" "$join_complete"
+  fi
+}
+
 case "$1" in
   install)
+    if [[ ${2:-} == worker ]] && ! command -v mount.nfs >/dev/null; then
+      apt_install update
+      apt_install install -y nfs-common
+    fi
     if [[ ! -f /etc/kubernetes/.atlantis-runtime ]]; then
       apt_install update
       apt_install install -y ca-certificates curl gpg containerd conntrack iptables
@@ -114,14 +149,45 @@ VRRP
     systemctl restart haproxy keepalived
     ;;
 
+  kubeadm-state)
+    if has_kubeadm_state; then
+      printf 'existing\n'
+    else
+      printf 'fresh\n'
+    fi
+    ;;
+
   init)
     node_ip=$2
     vip=$3
-    if [[ ! -s /etc/kubernetes/admin.conf ]]; then
+    local_api=(kubectl --server="https://$node_ip:6443" --request-timeout=15s)
+    if [[ -e $init_pending ]]; then
+      echo 'kubeadm init was interrupted on CT 201. Inspect and recover it before retrying Atlantis apply.' >&2
+      exit 1
+    elif [[ -e $init_complete ]]; then
+      "${local_api[@]}" get --raw=/readyz >/dev/null
+    elif has_kubeadm_state; then
+      # Adopt a cluster created by the previous script only after verifying the
+      # local API and objects from the final phases of kubeadm init.
+      if ! "${local_api[@]}" get --raw=/readyz >/dev/null ||
+        ! "${local_api[@]}" -n kube-system get configmap kubeadm-config >/dev/null ||
+        ! "${local_api[@]}" -n kube-system get deployment coredns >/dev/null ||
+        ! "${local_api[@]}" -n kube-system get daemonset kube-proxy >/dev/null; then
+        echo 'Found existing kubeadm state on CT 201 without a verifiable completed init. Recover it before retrying Atlantis apply.' >&2
+        exit 1
+      fi
+      touch "$init_complete"
+    else
+      if [[ $4 != allow-fresh ]]; then
+        echo 'CT 201 is missing kubeadm state. Refusing to initialize without checking its peers.' >&2
+        exit 1
+      fi
+      touch "$init_pending"
       set_node_ip "$node_ip"
       kubeadm init --kubernetes-version "$k8s_version" --apiserver-advertise-address "$node_ip" \
         --control-plane-endpoint "$vip:8443" --pod-network-cidr 10.244.0.0/16 \
         --cri-socket "$cri_socket" --ignore-preflight-errors=SystemVerification --skip-token-print
+      mv "$init_pending" "$init_complete"
     fi
     manifest=$(mktemp)
     trap 'rm -f "$manifest"' EXIT
@@ -130,10 +196,27 @@ VRRP
     kubectl --request-timeout=30s apply -f "$manifest"
     ;;
 
-  joined)
-    [[ -s /etc/kubernetes/kubelet.conf ]] && systemctl is-active --quiet kubelet || exit 1
-    if [[ $2 == control-plane ]]; then
-      [[ -s /etc/kubernetes/manifests/etcd.yaml ]]
+  join-state)
+    if [[ $2 == worker ]]; then
+      if [[ -s /etc/kubernetes/kubelet.conf ]] && systemctl is-active --quiet kubelet; then
+        printf 'joined\n'
+      else
+        printf 'fresh\n'
+      fi
+    elif [[ -e $join_pending ]]; then
+      echo "Interrupted control-plane join on $4. Inspect kubeadm and etcd before retrying." >&2
+      exit 1
+    elif [[ -e $join_complete ]]; then
+      printf 'joined\n'
+    elif has_kubeadm_state; then
+      if ! control_plane_health "$3" "$4" >&2; then
+        echo "Existing control-plane state on $4 could not be verified. Recover it before retrying." >&2
+        exit 1
+      fi
+      touch "$join_complete"
+      printf 'joined\n'
+    else
+      printf 'fresh\n'
     fi
     ;;
 
@@ -148,7 +231,18 @@ VRRP
     ;;
 
   join)
+    if [[ $2 == control-plane ]]; then
+      if has_kubeadm_state; then
+        echo 'Refusing to join over existing control-plane state.' >&2
+        exit 1
+      fi
+      touch "$join_pending"
+    fi
     set_node_ip "$3"
+    ;;
+
+  control-plane-health)
+    control_plane_health "$2" "$3"
     ;;
 
   verify)
@@ -156,6 +250,8 @@ VRRP
     kubectl wait --for=condition=Ready --timeout=7m nodes "${nodes[@]}"
     kubectl -n kube-flannel rollout status daemonset/kube-flannel-ds --timeout=3m
     kubectl -n kube-system rollout status deployment/coredns --timeout=3m
+    kubectl label nodes k8s-worker00 k8s-worker01 k8s-worker02 \
+      infra.node-restriction.kubernetes.io/nfs-worker=true --overwrite
     kubectl get nodes -o wide
     ;;
 

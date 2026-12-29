@@ -26,7 +26,7 @@ locals {
     controll = { id = 201, cores = 4, memory = 4096, disk = 32 }
     worker   = { id = 204, cores = 4, memory = 8192, disk = 48 }
   }
-  containers = merge([
+  nodes = merge([
     for host, placement in local.hosts : {
       for role, sizing in local.roles :
       format("k8s-%s%02d", role, placement.index) => merge(sizing, {
@@ -36,11 +36,72 @@ locals {
       })
     }
   ]...)
-  vip = "10.2.1.207"
+  seed_name = "k8s-controll00"
+  seed      = local.nodes[local.seed_name]
+  vip       = "10.2.1.207"
+}
+
+moved {
+  from = proxmox_virtual_environment_container.k8s["k8s-controll00"]
+  to   = proxmox_virtual_environment_container.seed
+}
+
+# CT 201 is the bootstrap source for the existing cluster. Protect its root disk
+# until there is a procedure to replace this control plane and rejoin it.
+resource "proxmox_virtual_environment_container" "seed" {
+  node_name     = local.seed.host
+  vm_id         = local.seed.vm_id
+  description   = "Kubernetes on Proxmox EVPN, managed by Atlantis"
+  tags          = ["k8s-atlantis"]
+  unprivileged  = false
+  started       = false
+  start_on_boot = true
+
+  cpu {
+    cores = local.seed.cores
+  }
+
+  memory {
+    dedicated = local.seed.memory
+    swap      = 0
+  }
+
+  disk {
+    datastore_id = "Ceph_RBD"
+    size         = local.seed.disk
+  }
+
+  operating_system {
+    template_file_id = "local:vztmpl/ubuntu-26.04-standard_26.04-1_amd64.tar.zst"
+    type             = "ubuntu"
+  }
+
+  initialization {
+    hostname = local.seed_name
+    ip_config {
+      ipv4 {
+        address = "${local.seed.ip}/16"
+        gateway = "10.2.0.1"
+      }
+    }
+  }
+
+  network_interface {
+    name     = "eth0"
+    bridge   = "mainvm"
+    mtu      = 1370
+    firewall = false
+  }
+
+  lifecycle {
+    prevent_destroy = true
+    # The bootstrap configures the LXC profile before the first start.
+    ignore_changes = [features, started]
+  }
 }
 
 resource "proxmox_virtual_environment_container" "k8s" {
-  for_each = local.containers
+  for_each = { for name, node in local.nodes : name => node if name != local.seed_name }
 
   node_name     = each.value.host
   vm_id         = each.value.vm_id
@@ -93,7 +154,10 @@ resource "proxmox_virtual_environment_container" "k8s" {
 }
 
 resource "terraform_data" "kubeadm" {
-  depends_on = [proxmox_virtual_environment_container.k8s]
+  depends_on = [
+    proxmox_virtual_environment_container.seed,
+    proxmox_virtual_environment_container.k8s,
+  ]
 
   triggers_replace = {
     for script in ["deploy.sh", "guest.sh", "pve-bootstrap.sh"] :
@@ -101,7 +165,10 @@ resource "terraform_data" "kubeadm" {
   }
 
   lifecycle {
-    replace_triggered_by = [proxmox_virtual_environment_container.k8s]
+    replace_triggered_by = [
+      proxmox_virtual_environment_container.seed,
+      proxmox_virtual_environment_container.k8s,
+    ]
   }
 
   provisioner "local-exec" {
@@ -120,5 +187,5 @@ output "kubernetes_api" {
 }
 
 output "nodes" {
-  value = { for name, node in local.containers : name => { host = node.host, ip = node.ip, vm_id = node.vm_id } }
+  value = { for name, node in local.nodes : name => { host = node.host, ip = node.ip, vm_id = node.vm_id } }
 }
