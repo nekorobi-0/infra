@@ -49,13 +49,20 @@ moved {
 # CT 201 is the bootstrap source for the existing cluster. Protect its root disk
 # until there is a procedure to replace this control plane and rejoin it.
 resource "proxmox_virtual_environment_container" "seed" {
-  node_name     = local.seed.host
-  vm_id         = local.seed.vm_id
-  description   = "Kubernetes on Proxmox EVPN, managed by Atlantis"
-  tags          = ["k8s-atlantis"]
-  unprivileged  = false
-  started       = false
-  start_on_boot = true
+  node_name             = local.seed.host
+  vm_id                 = local.seed.vm_id
+  description           = "Kubernetes on Proxmox EVPN, managed by Atlantis"
+  tags                  = ["k8s-atlantis"]
+  unprivileged          = false
+  started               = false
+  start_on_boot         = true
+  environment_variables = {}
+
+  console {
+    enabled   = true
+    tty_count = 2
+    type      = "tty"
+  }
 
   cpu {
     cores = local.seed.cores
@@ -67,8 +74,9 @@ resource "proxmox_virtual_environment_container" "seed" {
   }
 
   disk {
-    datastore_id = "Ceph_RBD"
-    size         = local.seed.disk
+    datastore_id  = "Ceph_RBD"
+    size          = local.seed.disk
+    mount_options = []
   }
 
   operating_system {
@@ -95,21 +103,28 @@ resource "proxmox_virtual_environment_container" "seed" {
 
   lifecycle {
     prevent_destroy = true
-    # The bootstrap configures the LXC profile before the first start.
-    ignore_changes = [features, started]
+    # Bootstrap manages features and startup. Proxmox does not report the source template on import.
+    ignore_changes = [features, started, operating_system[0].template_file_id]
   }
 }
 
 resource "proxmox_virtual_environment_container" "k8s" {
   for_each = { for name, node in local.nodes : name => node if name != local.seed_name }
 
-  node_name     = each.value.host
-  vm_id         = each.value.vm_id
-  description   = "Kubernetes on Proxmox EVPN, managed by Atlantis"
-  tags          = ["k8s-atlantis"]
-  unprivileged  = false
-  started       = false
-  start_on_boot = true
+  node_name             = each.value.host
+  vm_id                 = each.value.vm_id
+  description           = "Kubernetes on Proxmox EVPN, managed by Atlantis"
+  tags                  = ["k8s-atlantis"]
+  unprivileged          = false
+  started               = false
+  start_on_boot         = true
+  environment_variables = {}
+
+  console {
+    enabled   = true
+    tty_count = 2
+    type      = "tty"
+  }
 
   cpu {
     cores = each.value.cores
@@ -121,8 +136,9 @@ resource "proxmox_virtual_environment_container" "k8s" {
   }
 
   disk {
-    datastore_id = "Ceph_RBD"
-    size         = each.value.disk
+    datastore_id  = "Ceph_RBD"
+    size          = each.value.disk
+    mount_options = []
   }
 
   operating_system {
@@ -148,8 +164,8 @@ resource "proxmox_virtual_environment_container" "k8s" {
   }
 
   lifecycle {
-    # The bootstrap configures the LXC profile before the first start.
-    ignore_changes = [features, started]
+    # Bootstrap manages features and startup. Proxmox does not report the source template on import.
+    ignore_changes = [features, started, operating_system[0].template_file_id]
   }
 }
 
