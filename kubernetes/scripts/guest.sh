@@ -46,6 +46,24 @@ finish_join() {
   fi
 }
 
+configure_kube_proxy() {
+  local current updated
+  current=$(kubectl -n kube-system get configmap kube-proxy -o 'jsonpath={.data.config\.conf}')
+  [[ -n $current ]]
+  updated=$(printf '%s\n' "$current" | sed -E \
+    -e 's/^(  maxPerCore:).*/\1 0/' \
+    -e 's/^(  tcp(CloseWait|Established)Timeout:).*/\1 0s/')
+  if [[ $updated == "$current" ]]; then
+    return
+  fi
+  # These conntrack sysctls are owned by the Proxmox host kernel.
+  {
+    printf 'data:\n  config.conf: |\n'
+    printf '%s\n' "$updated" | sed 's/^/    /'
+  } | kubectl -n kube-system patch configmap kube-proxy --type=merge --patch-file=/dev/stdin
+  kubectl -n kube-system rollout restart daemonset/kube-proxy
+}
+
 case "$1" in
   install)
     if [[ ${2:-} == worker ]] && ! command -v mount.nfs >/dev/null; then
@@ -197,6 +215,7 @@ VRRP
         --cri-socket "$cri_socket" --ignore-preflight-errors=SystemVerification --skip-token-print
       mv "$init_pending" "$init_complete"
     fi
+    configure_kube_proxy
     manifest=$(mktemp)
     trap 'rm -f "$manifest"' EXIT
     curl -fsSL --retry 3 -o "$manifest" https://github.com/flannel-io/flannel/releases/download/v0.29.0/kube-flannel.yml
@@ -253,10 +272,15 @@ VRRP
     control_plane_health "$2" "$3"
     ;;
 
+  configure-kube-proxy)
+    configure_kube_proxy
+    ;;
+
   verify)
     nodes=(k8s-controll00 k8s-controll01 k8s-controll02 k8s-worker00 k8s-worker01 k8s-worker02)
     kubectl wait --for=condition=Ready --timeout=7m nodes "${nodes[@]}"
     kubectl -n kube-flannel rollout status daemonset/kube-flannel-ds --timeout=3m
+    kubectl -n kube-system rollout status daemonset/kube-proxy --timeout=3m
     kubectl -n kube-system rollout status deployment/coredns --timeout=3m
     kubectl label nodes k8s-worker00 k8s-worker01 k8s-worker02 \
       infra.node-restriction.kubernetes.io/nfs-worker=true --overwrite
