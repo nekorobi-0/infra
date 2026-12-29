@@ -68,6 +68,8 @@ Atlantis の `proxmox-k8s` プロジェクトで、Ubuntu 26.04 の特権 LXC 6�
 
 クラスタ外の Atlantis が `argocd` プロジェクトで Argo CD 本体の Helm リリース、CRD、RBAC を管理します。チャートのバージョンは [main.tf](argocd/main.tf)、設定は [values.yaml](argocd/values.yaml) で管理します。Terraform state の `/home/atlantis/.atlantis/infra-argocd.tfstate` は Atlantis のバックアップに含めてください。
 
+GitHub の Webhook は Cloudflare Tunnel 経由で Atlantis に届きます。Docker00 上の Atlantis Compose では `BIND_ADDRESS=192.168.0.101` を使い、Tunnel のオリジン `http://192.168.0.101:4141` に合わせます。Webhook が届かない場合は、公開 Atlantis URL の `/healthz` が HTTP 200 を返すことを確認してください。
+
 1. Kubernetes の構築完了後、Atlantis コンテナから API VIP `https://10.2.1.207:8443` と Helm リポジトリに到達できることを確認します。Docker00（CT 101）は `mainvm` の `eth1`（`10.2.1.208/27`）経由で API に接続し、デフォルトゲートウェイには管理 LAN の `192.168.0.1` を使います。
 2. クラスタ CA と API VIP を含む `atlantis-argocd` 専用の kubeconfig を、コンテナ内の `/home/atlantis/.atlantis/argocd/kubeconfig` に配置します。ファイルは Atlantis の実行ユーザーが所有し、モードは `0600` です。現在の構成ではチャートの CRD とクラスタ RBAC を導入・更新するため、このユーザーを `atlantis-argocd` ClusterRoleBinding で `cluster-admin` に紐付けます。`kubeadm kubeconfig user` で発行するクライアント証明書は、有効期限前に更新してください。
 3. PR で `atlantis plan -p argocd` を実行します。初回は `helm_release.argocd` の追加を確認し、`atlantis apply -p argocd` を実行します。以降の更新もこのプロジェクトで適用します。
