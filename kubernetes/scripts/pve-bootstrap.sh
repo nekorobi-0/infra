@@ -21,14 +21,13 @@ case "$action" in
     if [[ $id == 20[456] ]]; then
       modprobe nfs
     fi
-    if ! grep -qx '# k8s-atlantis LXC profile' "$config"; then
+    if ! grep -Fxq 'lxc.mount.entry: /dev/kmsg dev/kmsg none bind,ro,create=file' "$config"; then
       if pct status "$id" | grep -qx 'status: running'; then
         pct shutdown "$id" --timeout 60
       fi
       pct set "$id" --features nesting=1
       # pmxcfs stores LXC's native directives in the guest config.
       cat >> "$config" <<'PROFILE'
-# k8s-atlantis LXC profile
 lxc.apparmor.profile: unconfined
 lxc.cap.drop:
 lxc.cgroup2.devices.allow: c 1:11 r

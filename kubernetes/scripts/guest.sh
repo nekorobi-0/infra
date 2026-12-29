@@ -115,6 +115,17 @@ listen kubernetes-api
 HAPROXY
     {
       cat <<VRRP
+global_defs {
+    enable_script_security
+    script_user root
+}
+vrrp_script haproxy_ready {
+    script "/usr/bin/systemctl is-active --quiet haproxy.service"
+    interval 2
+    timeout 1
+    fall 2
+    init_fail
+}
 vrrp_instance KUBERNETES_API {
     state BACKUP
     interface eth0
@@ -134,12 +145,9 @@ VRRP
     virtual_ipaddress {
         $vip/32 dev eth0
     }
-    track_process {
-        haproxy
+    track_script {
+        haproxy_ready
     }
-}
-vrrp_track_process haproxy {
-    process haproxy
 }
 VRRP
     } > /etc/keepalived/keepalived.conf
