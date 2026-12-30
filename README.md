@@ -9,7 +9,7 @@ Atlantis の `proxmox-k8s` プロジェクトで、Ubuntu 26.04 の特権 LXC 6�
 | `proxmox03` | `k8s-controll02` · `10.2.1.203` | `k8s-worker02` · CT 206 · `10.2.1.206` |
 
 - Kubernetes API は `https://10.2.1.207:8443`。3台の control plane 上で Keepalived と HAProxy が VIP と API の転送を担当します。
-- 全ノードは Proxmox EVPN の `mainvm` に接続します。ゲートウェイは `10.2.0.1`、MTU は 1370、Pod CIDR は `10.244.0.0/16` です。
+- 全ノードは Proxmox EVPN の `mainvm` に接続します。ゲートウェイは `10.2.0.1`、MTU は 1370、Pod CIDR は `10.244.0.0/16` です。`10.2.1.209` は Argo CD の LoadBalancer 用に予約しています。
 - LXC のルートディスクは 3 台すべてで利用可能な `Ceph_RBD` に置きます。Proxmox でコンテンツタイプ `rootdir` を有効にしてください。
 - Terraform state は Atlantis の永続ボリューム内の `/home/atlantis/.atlantis/infra-proxmox-k8s.tfstate` に保存します。このファイルも Atlantis のバックアップに含めてください。
 
@@ -66,18 +66,18 @@ Atlantis の `proxmox-k8s` プロジェクトで、Ubuntu 26.04 の特権 LXC 6�
 
 ## Argo CD
 
-クラスタ外の Atlantis が `argocd` プロジェクトで Argo CD 本体の Helm リリース、CRD、RBAC を管理します。チャートのバージョンは [main.tf](argocd/main.tf)、設定は [values.yaml](argocd/values.yaml) で管理します。Terraform state の `/home/atlantis/.atlantis/infra-argocd.tfstate` は Atlantis のバックアップに含めてください。
+クラスタ外の Atlantis が `argocd` プロジェクトで Argo CD と MetalLB の Helm リリースを管理します。チャートのバージョンは [main.tf](argocd/main.tf)、IP プール・L2 広告・Service の設定は [values.yaml](argocd/values.yaml) にあります。Terraform state の `/home/atlantis/.atlantis/infra-argocd.tfstate` は Atlantis のバックアップに含めてください。
 
 GitHub の Webhook は Cloudflare Tunnel 経由で Atlantis に届きます。Docker00 上の Atlantis Compose では `BIND_ADDRESS=192.168.0.101` を使い、Tunnel のオリジン `http://192.168.0.101:4141` に合わせます。Webhook が届かない場合は、公開 Atlantis URL の `/healthz` が HTTP 200 を返すことを確認してください。
 
 1. Kubernetes の構築完了後、Atlantis コンテナから API VIP `https://10.2.1.207:8443` と Helm リポジトリに到達できることを確認します。Docker00（CT 101）は `mainvm` の `eth1`（`10.2.1.208/27`）経由で API に接続し、デフォルトゲートウェイには管理 LAN の `192.168.0.1` を使います。
 2. クラスタ CA と API VIP を含む `atlantis-argocd` 専用の kubeconfig を、コンテナ内の `/home/atlantis/.atlantis/argocd/kubeconfig` に配置します。ファイルは Atlantis の実行ユーザーが所有し、モードは `0600` です。現在の構成ではチャートの CRD とクラスタ RBAC を導入・更新するため、このユーザーを `atlantis-argocd` ClusterRoleBinding で `cluster-admin` に紐付けます。`kubeadm kubeconfig user` で発行するクライアント証明書は、有効期限前に更新してください。
-3. PR で `atlantis plan -p argocd` を実行します。初回は `helm_release.argocd` の追加を確認し、`atlantis apply -p argocd` を実行します。以降の更新もこのプロジェクトで適用します。
-4. クラスタに接続できる `kubectl` で Pod を確認し、UI はポートフォワードで開きます。
+3. PR で `atlantis plan -p argocd` を実行します。初回は `helm_release.metallb` と `helm_release.argocd` の追加を確認し、`atlantis apply -p argocd` を実行します。以降の更新もこのプロジェクトで適用します。
+4. Pod と `argocd-server` の `EXTERNAL-IP` を確認します。
 
    ```bash
    kubectl -n argocd get pods
-   kubectl -n argocd port-forward svc/argocd-server 8080:443
+   kubectl -n argocd get svc argocd-server
    ```
 
-   UI は `https://localhost:8080` です。初期ログインのユーザー名は `admin` で、パスワードは `argocd` namespace の `argocd-initial-admin-secret` にあります。
+   `mainvm` に到達できる端末では `https://10.2.1.209` から UI を開けます。初期ログインのユーザー名は `admin` で、パスワードは `argocd` namespace の `argocd-initial-admin-secret` にあります。

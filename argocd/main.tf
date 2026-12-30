@@ -19,6 +19,24 @@ provider "helm" {
   }
 }
 
+resource "helm_release" "metallb" {
+  name             = "metallb"
+  namespace        = "metallb-system"
+  create_namespace = true
+  repository       = "https://metallb.github.io/metallb"
+  chart            = "metallb"
+  version          = "0.16.2"
+
+  values = [yamlencode({
+    frrk8s = {
+      enabled = false
+    }
+  })]
+
+  atomic  = true
+  timeout = 600
+}
+
 resource "helm_release" "argocd" {
   name             = "argocd"
   namespace        = "argocd"
@@ -30,4 +48,7 @@ resource "helm_release" "argocd" {
 
   atomic  = true
   timeout = 600
+
+  # Argo CD's values include MetalLB objects that require these CRDs.
+  depends_on = [helm_release.metallb]
 }

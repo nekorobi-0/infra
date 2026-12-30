@@ -2,4 +2,33 @@ server:
   ingress:
     enabled: false
   service:
-    type: ClusterIP
+    type: LoadBalancer
+    annotations:
+      metallb.io/address-pool: argocd-evpn
+
+extraObjects:
+  - apiVersion: metallb.io/v1beta1
+    kind: IPAddressPool
+    metadata:
+      name: argocd-evpn
+      namespace: metallb-system
+    spec:
+      addresses:
+        - 10.2.1.209/32
+      autoAssign: false
+      serviceAllocation:
+        namespaces:
+          - argocd
+        serviceSelectors:
+          - matchLabels:
+              app.kubernetes.io/name: argocd-server
+  - apiVersion: metallb.io/v1beta1
+    kind: L2Advertisement
+    metadata:
+      name: argocd-evpn
+      namespace: metallb-system
+    spec:
+      ipAddressPools:
+        - argocd-evpn
+      interfaces:
+        - eth0
