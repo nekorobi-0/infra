@@ -1,0 +1,14 @@
+feature:
+  fsGroupPolicy: None
+controller:
+  defaultOnDeletePolicy: retain
+  enableSnapshotter: false
+  nodeSelector:
+    infra.node-restriction.kubernetes.io/nfs-worker: "true"
+node:
+  nodeSelector:
+    infra.node-restriction.kubernetes.io/nfs-worker: "true"
+externalSnapshotter:
+  enabled: false
+  customResourceDefinitions:
+    enabled: false
