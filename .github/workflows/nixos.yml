@@ -1,0 +1,106 @@
+name: Build NixOS LXC
+
+on:
+  push:
+    paths:
+      - .github/workflows/nixos.yml
+      - flake.nix
+      - flake.lock
+      - kubernetes/cluster.json
+      - kubernetes/nixos/**
+  pull_request:
+    paths:
+      - .github/workflows/nixos.yml
+      - flake.nix
+      - flake.lock
+      - kubernetes/cluster.json
+      - kubernetes/nixos/**
+  workflow_dispatch:
+    inputs:
+      artifact:
+        description: Build LXC templates or system closures for existing containers
+        type: choice
+        options:
+          - lxc
+          - system
+        default: lxc
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    outputs:
+      nodes: ${{ steps.inventory.outputs.nodes }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: inventory
+        shell: python
+        run: |
+          import json
+          import os
+          from pathlib import Path
+
+          inventory = json.loads(Path("kubernetes/cluster.json").read_text(encoding="utf-8"))
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              print(f"nodes={json.dumps(sorted(inventory['nodes']))}", file=output)
+
+  build:
+    needs: inventory
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ${{ fromJSON(needs.inventory.outputs.nodes) }}
+    env:
+      NODE_NAME: ${{ matrix.node }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v32
+        with:
+          enable_kvm: false
+          github_access_token: ${{ github.token }}
+      - name: Build LXC template
+        if: inputs.artifact != 'system'
+        shell: python
+        run: |
+          import os
+          import subprocess
+
+          subprocess.run(["nix", "build", "--no-update-lock-file", f".#{os.environ['NODE_NAME']}"], check=True)
+      - name: Upload LXC template
+        if: inputs.artifact != 'system'
+        uses: actions/upload-artifact@v7
+        with:
+          path: result/tarball/nixos-${{ matrix.node }}.tar.xz
+          archive: false
+          if-no-files-found: error
+      - name: Build and export system closure
+        if: inputs.artifact == 'system'
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          import subprocess
+
+          node = os.environ["NODE_NAME"]
+          target = f".#nixosConfigurations.{node}.config.system.build.toplevel"
+          subprocess.run(["nix", "build", "--no-update-lock-file", target], check=True)
+          system_path = Path("result").resolve(strict=True)
+          destination = Path("closure").resolve()
+          destination.mkdir()
+          subprocess.run(["nix", "copy", "--to", f"file://{destination}", system_path], check=True)
+          (destination / "system-path").write_text(f"{system_path}\n", encoding="utf-8")
+      - name: Upload system closure
+        if: inputs.artifact == 'system'
+        uses: actions/upload-artifact@v7
+        with:
+          name: nixos-system-${{ matrix.node }}
+          path: closure/
+          compression-level: 0
+          if-no-files-found: error

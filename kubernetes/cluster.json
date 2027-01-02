@@ -1,0 +1,17 @@
+{
+  "interface": "eth0",
+  "mtu": 1370,
+  "prefix": 16,
+  "gateway": "10.2.0.1",
+  "vip": "10.2.1.207",
+  "apiPort": 8443,
+  "seed": "k8s-controll00",
+  "nodes": {
+    "k8s-controll00": { "id": 201, "ip": "10.2.1.201", "host": "proxmox01", "role": "server" },
+    "k8s-controll01": { "id": 202, "ip": "10.2.1.202", "host": "proxmox02", "role": "server" },
+    "k8s-controll02": { "id": 203, "ip": "10.2.1.203", "host": "proxmox03", "role": "server" },
+    "k8s-worker00": { "id": 204, "ip": "10.2.1.204", "host": "proxmox01", "role": "agent" },
+    "k8s-worker01": { "id": 205, "ip": "10.2.1.205", "host": "proxmox02", "role": "agent" },
+    "k8s-worker02": { "id": 206, "ip": "10.2.1.206", "host": "proxmox03", "role": "agent" }
+  }
+}
